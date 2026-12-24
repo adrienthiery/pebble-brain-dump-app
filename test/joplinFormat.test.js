@@ -181,6 +181,45 @@ networkRequests[0].failNetwork();
 checkObject('reports a network error when the request never lands', networkResult,
     { ok: false, data: 'Network error' });
 
+var timeoutRequests = installFakeXhr();
+var timeoutResult;
+context.sendToJoplin('note', cfgWith({}), function(ok, data) {
+    timeoutResult = { ok: ok, data: data };
+});
+check('bounds the send with a timeout', timeoutRequests[0].timeout, 15000);
+timeoutRequests[0].timeoutNow();
+checkObject('reports a timeout apart from a refused connection', timeoutResult,
+    { ok: false, data: 'Timed out' });
+
+// ---------------------------------------------------------------------------
+section('Failure logging');
+function logsFor(trigger) {
+    var lines = [];
+    var original = context.console.log;
+    context.console.log = function(line) { lines.push(line); };
+    var r = installFakeXhr();
+    context.sendToJoplin('secret note text', cfgWith({}), function() {});
+    trigger(r[0]);
+    context.console.log = original;
+    return lines.join('\n');
+}
+var httpLog = logsFor(function(x) { x.respond(500, '{"error":"Internal failure"}'); });
+check('logs the status and host of an HTTP error',
+    httpLog.indexOf('HTTP 500 from https://joplin.example.com') >= 0, true);
+check('logs the server response body', httpLog.indexOf('Internal failure') >= 0, true);
+var longBodyLog = logsFor(function(x) { x.respond(502, new Array(1000).join('y')); });
+check('caps the logged response body', longBodyLog.length < 300, true);
+var netLog = logsFor(function(x) { x.failNetwork(); });
+check('logs which host could not be reached',
+    netLog.indexOf('no HTTP answer from https://joplin.example.com') >= 0, true);
+var timeoutLog = logsFor(function(x) { x.timeoutNow(); });
+check('logs the timeout', timeoutLog.indexOf('did not answer within 15s') >= 0, true);
+[['HTTP error', httpLog], ['network error', netLog], ['timeout', timeoutLog]].forEach(function(c) {
+    check('never logs the token on ' + c[0], /tok/.test(c[1]), false);
+    check('never logs the note text on ' + c[0], c[1].indexOf('secret note') >= 0, false);
+});
+check('logs nothing on success', logsFor(function(x) { x.respond(200, '{"id":"n"}'); }), '');
+
 // ---------------------------------------------------------------------------
 section('Tags');
 delete storage.brain_dump_joplin_tags_v1;

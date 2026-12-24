@@ -1591,8 +1591,14 @@ function listJoplinFolders(cfg, done) {
     fetchPage(1);
 }
 
+var JOPLIN_SEND_TIMEOUT_MS = 15000;
+
 function sendToJoplin(text, cfg, cb) {
-    if (!joplinBase(cfg)) { cb(false, 'Joplin not configured'); return; }
+    // The watch only has room for a short reason, so the console gets the
+    // detail needed to troubleshoot: which host was tried and what it answered.
+    // Only the base URL is logged: the token travels in the query string.
+    var base = joplinBase(cfg);
+    if (!base) { cb(false, 'Joplin not configured'); return; }
 
     var body = {
         title:      text.substring(0, 80),
@@ -1602,6 +1608,9 @@ function sendToJoplin(text, cfg, cb) {
     if (cfg.joplin_notebook_id) body.parent_id = cfg.joplin_notebook_id;
 
     var xhr = joplinRequest(cfg, 'POST', '/notes');
+    // Without a timeout a clipper that never answers leaves the send hanging,
+    // and a hang can't be told apart from a refused connection.
+    xhr.timeout = JOPLIN_SEND_TIMEOUT_MS;
     xhr.onload = function() {
         if (this.status >= 200 && this.status < 300) {
             var noteId = null;
@@ -1610,7 +1619,13 @@ function sendToJoplin(text, cfg, cb) {
             cb(true, 'joplin');
             var tags = joplinTagList(cfg);
             if (noteId && tags.length) tagJoplinNote(cfg, noteId, tags);
-        } else if (this.status === 401 || this.status === 403) {
+            return;
+        }
+        // The labels below guess from the status alone (a proxy's 404 reads as
+        // a missing notebook), so the body is what tells them apart.
+        console.log('Joplin: HTTP ' + this.status + ' from ' + base + ': ' +
+                    ('' + (this.responseText || '')).substring(0, 200));
+        if (this.status === 401 || this.status === 403) {
             cb(false, 'Invalid token');
         } else if (this.status === 404) {
             cb(false, 'Notebook not found');
@@ -1618,7 +1633,16 @@ function sendToJoplin(text, cfg, cb) {
             cb(false, 'Error ' + this.status);
         }
     };
-    xhr.onerror = function() { cb(false, 'Network error'); };
+    xhr.onerror = function() {
+        console.log('Joplin: no HTTP answer from ' + base +
+                    ' (unreachable, refused, or TLS/certificate error)');
+        cb(false, 'Network error');
+    };
+    xhr.ontimeout = function() {
+        console.log('Joplin: ' + base + ' did not answer within ' +
+                    (JOPLIN_SEND_TIMEOUT_MS / 1000) + 's');
+        cb(false, 'Timed out');
+    };
     xhr.send(JSON.stringify(body));
 }
 
